@@ -7,7 +7,9 @@
 	"scripts": {
 		"build": "node build.mjs",
 		"dev": "node dev/panel-server.mjs",
-		"test": "node --test \"test/*.test.mjs\""
+		"test": "node --test \"test/*.test.mjs\"",
+		"macos:bridge": "node --use-system-ca --use-env-proxy --no-warnings macos/bridge/server.mjs",
+		"macos:bundle": "node macos/build-bridge.mjs"
 	},
 	"engines": {
 		"node": ">=20.3"

@@ -1,1 +1,5 @@
 node_modules/
+macos/.local/
+macos/.build/
+macos/*.xcodeproj
+macos/Sources/Extension/bridge.json
