@@ -52,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let url = BridgeConfiguration.defaultConfigURL()
                 let config = try BridgeConfiguration.load(from: url)
                 let bundleURL = Bundle.main.url(forResource: "bridge.bundle", withExtension: "mjs")
+                    ?? Bundle.main.resourceURL?.appendingPathComponent("bridge.bundle.mjs")
                 let health = try await daemon.ensureRunning(
                     configuration: config,
                     configURL: url,
@@ -195,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.configURL = url
             self.configuration = config
             let bundleURL = Bundle.main.url(forResource: "bridge.bundle", withExtension: "mjs")
+                ?? Bundle.main.resourceURL?.appendingPathComponent("bridge.bundle.mjs")
             let health = try await daemon.ensureRunning(
                 configuration: config,
                 configURL: url,
@@ -300,8 +302,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             proc.standardError = pipe
             do {
                 try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
-                let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                let output = String(data: data, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 await MainActor.run {
                     self?.feedbackLabel.stringValue = proc.terminationStatus == 0

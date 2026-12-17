@@ -58,7 +58,19 @@ export function createDiskStore(filePath, { valueLimit = 4_000_000 } = {}) {
 	};
 }
 
-function sendViaHttpProxy(targetUrl, proxyUrl, { method, headers, body, timeoutMs, binaryMode }) {
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+function stripAcceptEncoding(headers = {}) {
+	const out = {};
+	for (const [k, v] of Object.entries(headers)) {
+		if (k.toLowerCase() !== "accept-encoding" && v !== undefined) out[k] = v;
+	}
+	return out;
+}
+
+function sendViaHttpProxy(targetUrl, proxyUrl, { method, headers, body, timeoutMs, binaryMode, redirectsLeft = 3 }) {
+	const cleanHeaders = stripAcceptEncoding(headers);
+	const deadline = Date.now() + timeoutMs;
 	return new Promise((resolve, reject) => {
 		const proxy = new URL(proxyUrl);
 		const isHttps = targetUrl.protocol === "https:";
@@ -91,12 +103,44 @@ function sendViaHttpProxy(targetUrl, proxyUrl, { method, headers, body, timeoutM
 			const chunks = [];
 			res.on("data", chunk => chunks.push(chunk));
 			res.on("end", () => {
+				const status = res.statusCode ?? 502;
+				const location = res.headers.location;
+				if ((method === "GET" || method === "HEAD") && REDIRECT_STATUSES.has(status) && location && redirectsLeft > 0) {
+					clearTimeout(timer);
+					const nextTarget = new URL(Array.isArray(location) ? location[0] : String(location), targetUrl);
+					const routedNext = routeFn(nextTarget.href);
+					if (!allowExternal && !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?:[:/]|$)/i.test(routedNext)) {
+						blocked.push(nextTarget.href);
+						return done(new Error(`测试环境不允许访问外网：${nextTarget.href}`));
+					}
+					const remainingMs = Math.max(1000, deadline - Date.now());
+					const nextProxy = resolveProxyForUrl(routedNext);
+					const nextPromise = nextProxy
+						? sendViaHttpProxy(nextProxy.targetUrl, nextProxy.proxyUrl, {
+								method,
+								headers: cleanHeaders,
+								timeoutMs: remainingMs,
+								binaryMode,
+								redirectsLeft: redirectsLeft - 1,
+							})
+						: fetch(routedNext, {
+								method,
+								headers: cleanHeaders,
+								signal: AbortSignal.timeout(remainingMs),
+							}).then(async nextRes => ({
+								status: nextRes.status,
+								headers: Object.fromEntries(nextRes.headers),
+								body: binaryMode ? new Uint8Array(await nextRes.arrayBuffer()) : await nextRes.text(),
+							}));
+					nextPromise.then(val => done(null, val), err => done(err));
+					return;
+				}
 				const buf = Buffer.concat(chunks);
 				const outHeaders = Object.fromEntries(
 					Object.entries(res.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v ?? "")]),
 				);
 				done(null, {
-					status: res.statusCode ?? 502,
+					status,
 					headers: outHeaders,
 					body: binaryMode ? new Uint8Array(buf) : buf.toString("utf8"),
 				});
@@ -111,7 +155,7 @@ function sendViaHttpProxy(targetUrl, proxyUrl, { method, headers, body, timeoutM
 					port: proxyPort,
 					method,
 					path: targetUrl.href,
-					headers: { ...proxyHeaders, ...headers, Host: targetUrl.host },
+					headers: { ...proxyHeaders, ...cleanHeaders, Host: targetUrl.host },
 				},
 				handleResponse,
 			);
@@ -140,7 +184,7 @@ function sendViaHttpProxy(targetUrl, proxyUrl, { method, headers, body, timeoutM
 					port: targetPort,
 					path: targetUrl.pathname + targetUrl.search,
 					method,
-					headers,
+					headers: cleanHeaders,
 					createConnection: () => tls.connect({ socket, servername: targetUrl.hostname, ALPNProtocols: ["http/1.1"] }),
 				},
 				handleResponse,

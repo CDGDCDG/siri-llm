@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { startBridgeServer, loadOrCreateBridgeConfig } from "../macos/bridge/server.mjs";
-import { createDiskStore } from "../macos/bridge/env-bootstrap.mjs";
+import { createDiskStore, macEnv } from "../macos/bridge/env-bootstrap.mjs";
 import { createSystemProxySync, parseScutilProxy } from "../macos/bridge/system-proxy.mjs";
 import { buildBridge } from "../macos/build-bridge.mjs";
 import { fakePng, reply, replyBytes, startUpstream } from "./helpers.mjs";
@@ -70,6 +71,65 @@ test("parseScutilProxy 与 createSystemProxySync：解析 Shadowrocket 系统代
 	assert.equal(second.httpProxy, "http://user-custom:9999");
 	assert.equal(second.httpsProxy, null);
 	assert.equal(env.HTTPS_PROXY, undefined);
+});
+
+test("sendViaHttpProxy：通过系统代理转发请求、剔除 Accept-Encoding 并跟随 302 重定向", async t => {
+	const seen = [];
+	const proxyServer = createServer((req, res) => {
+		seen.push({ url: req.url, acceptEncoding: req.headers["accept-encoding"] });
+		if (req.url === "http://proxied.example.test/start") {
+			res.writeHead(302, { Location: "http://proxied.example.test/final" });
+			res.end();
+			return;
+		}
+		res.writeHead(200, { "Content-Type": "text/plain" });
+		res.end("proxied-ok");
+	});
+	await new Promise(resolve => proxyServer.listen(0, "127.0.0.1", resolve));
+	t.after(() => new Promise(resolve => proxyServer.close(resolve)));
+
+	const proxyPort = proxyServer.address().port;
+	const prevHttp = process.env.HTTP_PROXY;
+	const prevHttps = process.env.HTTPS_PROXY;
+	const prevNoProxy = process.env.NO_PROXY;
+	delete process.env.HTTP_PROXY;
+	delete process.env.HTTPS_PROXY;
+
+	macEnv.setAllowExternal(true);
+	macEnv.setProxySync(
+		createSystemProxySync({
+			platform: "darwin",
+			execScutil: () => `HTTPEnable : 1\nHTTPProxy : 127.0.0.1\nHTTPPort : ${proxyPort}\n`,
+			ttlMs: 0,
+		}),
+	);
+	t.after(() => {
+		macEnv.setProxySync(null);
+		macEnv.setAllowExternal(false);
+		if (prevHttp === undefined) delete process.env.HTTP_PROXY;
+		else process.env.HTTP_PROXY = prevHttp;
+		if (prevHttps === undefined) delete process.env.HTTPS_PROXY;
+		else process.env.HTTPS_PROXY = prevHttps;
+		if (prevNoProxy === undefined) delete process.env.NO_PROXY;
+		else process.env.NO_PROXY = prevNoProxy;
+	});
+
+	const result = await new Promise((resolve, reject) => {
+		globalThis.$httpClient.get(
+			{ url: "http://proxied.example.test/start", headers: { "Accept-Encoding": "gzip, deflate" } },
+			(err, response, body) => {
+				if (err) reject(new Error(String(err)));
+				else resolve({ status: response.status, body });
+			},
+		);
+	});
+
+	assert.equal(result.status, 200);
+	assert.equal(result.body, "proxied-ok");
+	assert.deepEqual(seen, [
+		{ url: "http://proxied.example.test/start", acceptEncoding: undefined },
+		{ url: "http://proxied.example.test/final", acceptEncoding: undefined },
+	]);
 });
 
 test("createDiskStore 与 loadOrCreateBridgeConfig：持久化、0600 权限、删除与 4MB 上限", () => {
