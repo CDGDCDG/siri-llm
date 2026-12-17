@@ -1,0 +1,49 @@
+name: SiriLLMMac
+options:
+  deploymentTarget:
+    macOS: '27.0'
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    CODE_SIGN_IDENTITY: '-'
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ''
+    CURRENT_PROJECT_VERSION: '1'
+    MARKETING_VERSION: '1.7.0'
+targets:
+  SiriLLM:
+    type: application
+    platform: macOS
+    sources:
+      - Sources/Host
+      - Sources/BridgeCore
+      - path: .local/AppResources
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sirillm.macos
+        PRODUCT_NAME: SiriLLM
+        CODE_SIGN_ENTITLEMENTS: Sources/Host/Host.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Siri LLM
+        INFOPLIST_KEY_CFBundleName: Siri LLM
+        INFOPLIST_KEY_LSUIElement: YES
+    info:
+      path: .local/SiriLLM-Info.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    dependencies:
+      - target: SiriLLMProvider
+        embed: true
+  SiriLLMProvider:
+    type: extensionkit-extension
+    platform: macOS
+    sources:
+      - Sources/Extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.sirillm.macos.Provider
+        CODE_SIGN_ENTITLEMENTS: Sources/Extension/Provider.entitlements
+        INFOPLIST_FILE: Sources/Extension/Info.plist
+        SKIP_INSTALL: YES
